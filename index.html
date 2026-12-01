@@ -24,6 +24,8 @@
   button{width:100%;font:inherit;font-weight:700;font-size:17px;padding:13px;border:0;border-radius:12px;background:var(--brand);color:#fff}
   button:disabled{opacity:.6}
   .err{color:var(--err);font-size:14px;min-height:20px;margin-top:10px}
+  .fid{margin:0 0 14px;background:#1c2530;border:1px solid #2C92CD}
+  [hidden]{display:none!important}
   .lg{display:block;width:220px;max-width:70%;margin:0 auto 14px}
   .copy{text-align:center;color:var(--muted);font-size:12px;margin-top:16px}
 </style>
@@ -34,6 +36,7 @@
     <img class="lg" src="logo.png" alt="">
     <h1>Anmelden</h1>
     <p>Geschützter Bereich.</p>
+    <button type="button" id="faceid" class="fid" hidden>🙂 Mit Face ID anmelden</button>
     <input type="password" id="pw" placeholder="Passwort" autocomplete="current-password" autofocus>
     <label class="chk"><input type="checkbox" id="merken"> Auf diesem Gerät 30 Tage angemeldet bleiben</label>
     <button id="los">Anmelden</button>
@@ -61,10 +64,52 @@
   let paket = null;
   async function paketLaden() { if (paket) return paket; const r = await fetch('app.json', { cache: 'no-store' }); if (!r.ok) throw new Error('App nicht erreichbar'); return (paket = await r.json()); }
 
+  // ---- Face ID (Passkey mit PRF): ein geräteeigenes Geheimnis, das nur nach Face ID herausgegeben wird, verpackt den
+  // App-Schlüssel. Ohne Face ID ist der gespeicherte Schlüssel nutzlos. Passwort bleibt als Notzugang.
+  const zufall = (n) => crypto.getRandomValues(new Uint8Array(n));
+  const tob64 = (u) => btoa(String.fromCharCode(...new Uint8Array(u)));
+  async function prfSchluessel(prf) {
+    const basis = await crypto.subtle.importKey('raw', prf, 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new TextEncoder().encode('buttler-faceid'), info: new TextEncoder().encode('app-schluessel') }, basis, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function faceIdAbfragen(f) {
+    const a = await navigator.credentials.get({ publicKey: { challenge: zufall(32), allowCredentials: [{ type: 'public-key', id: b64(f.id) }], userVerification: 'required', timeout: 60000, extensions: { prf: { eval: { first: b64(f.salt) } } } } });
+    const out = a.getClientExtensionResults().prf?.results?.first;
+    if (!out) throw new Error('Face ID liefert keinen Schlüssel (iPadOS 18 oder neuer nötig).');
+    return prfSchluessel(out);
+  }
+  let rohKopie = null; // nur kurz nach der Passwort-Anmeldung im Speicher, damit Face ID eingerichtet werden kann
+  async function faceIdSpeichern(f, wk) {
+    const iv = zufall(12);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wk, rohKopie));
+    await kv('put', 'faceid', { id: f.id, salt: f.salt, iv: tob64(iv), ct: tob64(ct) });
+  }
+  const faceId = {
+    moeglich: () => !!(rohKopie && window.PublicKeyCredential),
+    eingerichtet: async () => !!(await kv('get', 'faceid').catch(() => null)),
+    entfernen: () => kv('del', 'faceid'),
+    // Schritt 1 (Tippen): Passkey anlegen. Liefert das Gerät den Schlüssel gleich mit, ist Face ID fertig, sonst 'bestaetigen'
+    async einrichten() {
+      if (!rohKopie) throw new Error('Bitte erst einmal mit Passwort anmelden.');
+      const f = { salt: tob64(zufall(32)) };
+      const c = await navigator.credentials.create({ publicKey: { rp: { name: 'Buttler' }, user: { id: zufall(16), name: 'Buttler', displayName: 'Buttler' }, challenge: zufall(32),
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], timeout: 60000,
+        authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' }, extensions: { prf: { eval: { first: b64(f.salt) } } } } });
+      f.id = tob64(c.rawId);
+      const ext = c.getClientExtensionResults().prf || {};
+      if (!ext.enabled && !ext.results) throw new Error('Dieses Gerät unterstützt Face ID für Web-Apps noch nicht (iPadOS 18 oder neuer nötig).');
+      if (ext.results?.first) { await faceIdSpeichern(f, await prfSchluessel(ext.results.first)); return 'fertig'; }
+      faceId._offen = f; return 'bestaetigen';
+    },
+    // Schritt 2 (erneut tippen): einmal mit Face ID bestätigen
+    async bestaetigen() { const f = faceId._offen; if (!f) throw new Error('Erst einrichten.'); await faceIdSpeichern(f, await faceIdAbfragen(f)); faceId._offen = null; return 'fertig'; },
+  };
+
   async function starten(K) {
     const p = await paketLaden();
     const app = JSON.parse(new TextDecoder().decode(await gunzip(await aesAuf(K, b64(p.app)))));
-    window.__APP = { key: K, cfg: app.cfg, version: app.version, abmelden: async () => { try { await kv('del', 'k'); } catch (e) {} location.reload(); } };
+    window.__APP = { key: K, cfg: app.cfg, version: app.version, faceId, abmelden: async () => { try { await kv('del', 'k'); } catch (e) {} location.reload(); } };
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
     document.getElementById('loginStil')?.remove();
     const st = document.createElement('style'); st.textContent = app.css; document.head.appendChild(st);
     document.body.innerHTML = app.html;
@@ -77,9 +122,26 @@
     const kek = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(p.salt), iterations: p.iter, hash: 'SHA-256' }, basis, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
     const roh = await aesAuf(kek, b64(p.wk));
     const K = await crypto.subtle.importKey('raw', roh, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-    roh.fill(0);
+    // 10 Minuten für „Face ID einrichten“ behalten, danach überschreiben
+    rohKopie = roh; setTimeout(() => { if (rohKopie) { rohKopie.fill(0); rohKopie = null; } }, 10 * 60000);
     return K;
   }
+
+  // Anmeldung mit Face ID
+  $('faceid').onclick = async () => {
+    $('err').textContent = ''; $('faceid').disabled = true;
+    try {
+      const f = await kv('get', 'faceid');
+      const wk = await faceIdAbfragen(f);
+      const roh = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(f.iv) }, wk, b64(f.ct)));
+      const K = await crypto.subtle.importKey('raw', roh, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']); roh.fill(0);
+      try { await starten(K); }
+      catch (e) { await kv('del', 'faceid'); throw new Error('App-Schlüssel wurde geändert – bitte mit Passwort anmelden und Face ID neu einrichten.'); }
+    } catch (e) {
+      $('err').textContent = e.name === 'NotAllowedError' ? 'Face ID abgebrochen.' : (e.message || String(e));
+      $('faceid').disabled = false;
+    }
+  };
 
   $('form').onsubmit = async (ev) => {
     ev.preventDefault();
@@ -97,6 +159,8 @@
   };
 
   (async () => {
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {}); // schneller Start / offline
+    try { if (await kv('get', 'faceid')) $('faceid').hidden = false; } catch (e) { /* egal */ }
     try {
       const m = await kv('get', 'k');
       if (m && m.key && m.bis > Date.now()) { await starten(m.key); return; }
