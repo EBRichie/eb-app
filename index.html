@@ -13,28 +13,32 @@
 <link rel="apple-touch-icon" href="icon.png">
 <title>Buttler</title>
 <style id="loginStil">
-  :root{color-scheme:light dark;--bg:#0f1b2b;--card:#16263b;--text:#eef3f9;--muted:#9fb0c6;--brand:#2C92CD;--err:#ff6b6b}
+  :root{color-scheme:dark;--bg:#000;--card:#101418;--text:#eef3f9;--muted:#9fb0c6;--brand:#2C92CD;--err:#ff6b6b}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
   .login{min-height:100%;display:grid;place-items:center;padding:24px;box-sizing:border-box}
   .box{width:100%;max-width:360px;background:var(--card);border-radius:18px;padding:28px 24px;box-shadow:0 10px 40px rgba(0,0,0,.35)}
   h1{margin:0 0 4px;font-size:22px}
   p{margin:0 0 18px;color:var(--muted);font-size:14px}
-  input[type=password]{width:100%;box-sizing:border-box;font:inherit;font-size:18px;padding:12px 14px;border-radius:12px;border:1px solid #2f4560;background:#0c1726;color:var(--text)}
+  input[type=password]{width:100%;box-sizing:border-box;font:inherit;font-size:18px;padding:12px 14px;border-radius:12px;border:1px solid #2a323c;background:#0a0d10;color:var(--text)}
   label.chk{display:flex;gap:8px;align-items:center;margin:14px 0 18px;font-size:14px;color:var(--muted)}
   button{width:100%;font:inherit;font-weight:700;font-size:17px;padding:13px;border:0;border-radius:12px;background:var(--brand);color:#fff}
   button:disabled{opacity:.6}
   .err{color:var(--err);font-size:14px;min-height:20px;margin-top:10px}
+  .lg{display:block;width:220px;max-width:70%;margin:0 auto 14px}
+  .copy{text-align:center;color:var(--muted);font-size:12px;margin-top:16px}
 </style>
 </head>
 <body>
 <div class="login" id="login">
   <form class="box" id="form" autocomplete="off">
+    <img class="lg" src="logo.png" alt="">
     <h1>Anmelden</h1>
     <p>Geschützter Bereich.</p>
     <input type="password" id="pw" placeholder="Passwort" autocomplete="current-password" autofocus>
     <label class="chk"><input type="checkbox" id="merken"> Auf diesem Gerät 30 Tage angemeldet bleiben</label>
     <button id="los">Anmelden</button>
     <div class="err" id="err"></div>
+    <div class="copy">© 2026 Richard Jambor</div>
   </form>
 </div>
 <script>
