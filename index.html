@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Buttler">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Buttler</title>
+<style id="loginStil">
+  :root{color-scheme:light dark;--bg:#0f1b2b;--card:#16263b;--text:#eef3f9;--muted:#9fb0c6;--brand:#2C92CD;--err:#ff6b6b}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+  .login{min-height:100%;display:grid;place-items:center;padding:24px;box-sizing:border-box}
+  .box{width:100%;max-width:360px;background:var(--card);border-radius:18px;padding:28px 24px;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+  h1{margin:0 0 4px;font-size:22px}
+  p{margin:0 0 18px;color:var(--muted);font-size:14px}
+  input[type=password]{width:100%;box-sizing:border-box;font:inherit;font-size:18px;padding:12px 14px;border-radius:12px;border:1px solid #2f4560;background:#0c1726;color:var(--text)}
+  label.chk{display:flex;gap:8px;align-items:center;margin:14px 0 18px;font-size:14px;color:var(--muted)}
+  button{width:100%;font:inherit;font-weight:700;font-size:17px;padding:13px;border:0;border-radius:12px;background:var(--brand);color:#fff}
+  button:disabled{opacity:.6}
+  .err{color:var(--err);font-size:14px;min-height:20px;margin-top:10px}
+</style>
+</head>
+<body>
+<div class="login" id="login">
+  <form class="box" id="form" autocomplete="off">
+    <h1>Anmelden</h1>
+    <p>Geschützter Bereich.</p>
+    <input type="password" id="pw" placeholder="Passwort" autocomplete="current-password" autofocus>
+    <label class="chk"><input type="checkbox" id="merken"> Auf diesem Gerät 30 Tage angemeldet bleiben</label>
+    <button id="los">Anmelden</button>
+    <div class="err" id="err"></div>
+  </form>
+</div>
+<script>
+// Öffentliche Anmeldeseite: enthält keinerlei Daten. app.json ist verschlüsselt (AES-256-GCM),
+// der Schlüssel ist mit dem Passwort verpackt (PBKDF2-SHA256). Gemerkt wird nur ein nicht exportierbarer Schlüssel im Gerät.
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  async function aesAuf(key, buf) {
+    const u = new Uint8Array(buf);
+    if (u[0] !== 1) throw new Error('Format');
+    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.slice(1, 13) }, key, u.slice(13)));
+  }
+  async function gunzip(u) { return new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); }
+  // Gerätespeicher (IndexedDB) für den nicht exportierbaren Schlüssel
+  function db() { return new Promise((ok, f) => { const r = indexedDB.open('buttler', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => f(r.error); }); }
+  async function kv(art, k, v) { const d = await db(); return new Promise((ok, f) => { const t = d.transaction('kv', art === 'get' ? 'readonly' : 'readwrite'); const s = t.objectStore('kv'); const r = art === 'get' ? s.get(k) : art === 'del' ? s.delete(k) : s.put(v, k); r.onsuccess = () => ok(r.result); r.onerror = () => f(r.error); }); }
+  window.__KV = kv;
+
+  let paket = null;
+  async function paketLaden() { if (paket) return paket; const r = await fetch('app.json', { cache: 'no-store' }); if (!r.ok) throw new Error('App nicht erreichbar'); return (paket = await r.json()); }
+
+  async function starten(K) {
+    const p = await paketLaden();
+    const app = JSON.parse(new TextDecoder().decode(await gunzip(await aesAuf(K, b64(p.app)))));
+    window.__APP = { key: K, cfg: app.cfg, version: app.version, abmelden: async () => { try { await kv('del', 'k'); } catch (e) {} location.reload(); } };
+    document.getElementById('loginStil')?.remove();
+    const st = document.createElement('style'); st.textContent = app.css; document.head.appendChild(st);
+    document.body.innerHTML = app.html;
+    const sc = document.createElement('script'); sc.textContent = app.js; document.body.appendChild(sc);
+  }
+
+  async function mitPasswort(pw) {
+    const p = await paketLaden();
+    const basis = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
+    const kek = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(p.salt), iterations: p.iter, hash: 'SHA-256' }, basis, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const roh = await aesAuf(kek, b64(p.wk));
+    const K = await crypto.subtle.importKey('raw', roh, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    roh.fill(0);
+    return K;
+  }
+
+  $('form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const pw = $('pw').value; if (!pw) return;
+    $('los').disabled = true; $('err').textContent = ''; $('los').textContent = 'Prüfe …';
+    try {
+      const K = await mitPasswort(pw);
+      $('pw').value = '';
+      if ($('merken').checked) { try { await kv('put', 'k', { key: K, bis: Date.now() + 30 * 864e5 }); } catch (e) {} }
+      await starten(K);
+    } catch (e) {
+      $('err').textContent = /Format|decrypt|operation/i.test(e.message || e.name) || e.name === 'OperationError' ? 'Passwort falsch.' : 'Fehler: ' + (e.message || e);
+      $('los').disabled = false; $('los').textContent = 'Anmelden';
+    }
+  };
+
+  (async () => {
+    try {
+      const m = await kv('get', 'k');
+      if (m && m.key && m.bis > Date.now()) { await starten(m.key); return; }
+      if (m) await kv('del', 'k');
+    } catch (e) { /* kein Gerätespeicher -> Passwort */ }
+  })();
+})();
+</script>
+</body>
+</html>
